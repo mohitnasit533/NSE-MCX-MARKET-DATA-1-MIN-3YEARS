@@ -1,0 +1,32 @@
+NSE-MCX-MARKET-DATA-1-MIN-3YEARS: licence
+
+Copyright (c) 2026 mohitnasit533. All rights reserved.
+
+1. The data (every .parquet file, index.csv and symbols.csv)
+
+   You may download and look at the data to evaluate it.
+
+   Any other use needs a paid licence from the copyright holder. That includes
+   use in trading, research, backtesting, products or services, and any
+   copying, sharing, re-publishing or re-selling of the data or of anything
+   made mainly from it.
+
+   To buy a licence, open an issue on this GitHub repository or contact the
+   repository owner through GitHub.
+
+2. The code (the folders examples/ and tools/)
+
+   The code is free to use, copy and change for any purpose, with or without
+   this notice.
+
+3. No warranty
+
+   The data and the code are provided "as is", without warranty of any kind.
+   The data may contain gaps or errors (see "Known gaps" in README.md). It is
+   not investment advice. The copyright holder is not liable for any loss
+   arising from its use.
+
+4. Exchange data
+
+   Prices originate from NSE and MCX trading. This repository is not
+   affiliated with, endorsed by or sponsored by NSE, MCX or any broker.

@@ -1,0 +1,9 @@
+{
+  "name": "read-candles",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "hyparquet": "^1.35.0",
+    "hyparquet-compressors": "^1.1.5"
+  }
+}
