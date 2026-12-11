@@ -26,7 +26,7 @@ SYMBOLS = os.path.join(REPO, 'symbols.csv')  # market,symbol,first_date,last_dat
 COLUMNS = {m: ['symbol', 'timestamp'] + [n for n, _ in f[1:]] for m, f in FIELDS.items()}  # timestamp = IST wall clock
 IST = 19800
 MAX_FILE = 95 * 2**20   # GitHub refuses files of 100 MB
-MAX_PUSH = 1500 * 2**20  # GitHub refuses pushes over 2 GB
+MAX_PUSH = 40 * 2**20  # GitHub cuts a slow push off (HTTP 408 at 121 MB on this line): small pushes
 
 
 def node(*args):
@@ -165,6 +165,7 @@ def publish():
     check = set(new) | {(rev[f.split('/')[0]], os.path.basename(f)[:10]) for f in pending if f.split('/')[0] in rev}
     bad = verify(sorted(check))
     if bad: print('NOT PUSHED:\n' + '\n'.join(bad)); sys.exit(1)
+    push()  # commits a stopped or failed run left unpushed
     if not pending: return print('nothing new')
     batch, size, batches = [], 0, []
     for f in sorted(pending):
@@ -177,8 +178,14 @@ def publish():
         if i == len(batches) - 1: git('add', 'index.csv', 'symbols.csv')  # the lists go with the last files
         days = sorted({os.path.basename(f)[:10] for f in b})
         git('commit', '-m', f'Data: {days[0]} to {days[-1]} ({len(b)} day files)')
-        git('push', 'origin', 'HEAD')
+        push()
         print(f'pushed {len(b)} files', flush=True)
+
+
+def push(tries=3):
+    for _ in range(tries):
+        if subprocess.run(['git', '-C', REPO, 'push', '-q', 'origin', 'HEAD'], capture_output=True).returncode == 0: return
+    sys.exit('push failed 3 times: the commits stay here and go with the next run')
 
 
 if __name__ == '__main__':
