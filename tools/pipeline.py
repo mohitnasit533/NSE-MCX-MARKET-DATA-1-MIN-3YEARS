@@ -11,10 +11,19 @@ import pyarrow as pa, pyarrow.compute as pc, pyarrow.csv as pacsv, pyarrow.parqu
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DUMP = os.path.join(REPO, 'tools', 'dump.js')
-FOLDER = {'stocks': 'nse-stocks', 'index': 'nse-index', 'mcx': 'mcx'}
+FOLDER = {'stocks': 'nse-stocks', 'index': 'nse-index', 'mcx': 'mcx', 'idxopt': 'nse-index-options', 'futures': 'futures'}
+READY = {'stocks': 'nse', 'index': 'nse', 'mcx': 'mcx', 'idxopt': 'idxopt', 'futures': 'futures'}
+f8, i8, st = pa.float64(), pa.int64(), pa.string()
+OHLCV = [('open', f8), ('high', f8), ('low', f8), ('close', f8), ('volume', f8)]
+# the columns dump.js writes, in order (volume and oi come as numbers and are saved as int64)
+FIELDS = {m: [('symbol', st), ('epoch', i8), *OHLCV] for m in ('stocks', 'index', 'mcx')}
+FIELDS['idxopt'] = [('symbol', st), ('epoch', i8), ('side', st), ('atm_offset', pa.int32()), ('strike', f8), ('spot', f8), *OHLCV, ('oi', f8), ('iv', f8)]
+FIELDS['futures'] = [('symbol', st), ('epoch', i8), ('exchange', st), ('expiry', st), *OHLCV, ('oi', f8)]
+KEY = {m: ['symbol'] for m in FOLDER}  # one row per key per minute; the check counts rows per key per day
+KEY['idxopt'] = ['symbol', 'side', 'atm_offset']
 INDEX = os.path.join(REPO, 'index.csv')      # market,date,symbols,rows,bytes: one line per day file
 SYMBOLS = os.path.join(REPO, 'symbols.csv')  # market,symbol,first_date,last_date,days,rows
-COLUMNS = ['symbol', 'timestamp', 'epoch', 'open', 'high', 'low', 'close', 'volume']
+COLUMNS = {m: ['symbol', 'timestamp'] + [n for n, _ in f[1:]] for m, f in FIELDS.items()}  # timestamp = IST wall clock
 IST = 19800
 MAX_FILE = 95 * 2**20   # GitHub refuses files of 100 MB
 MAX_PUSH = 1500 * 2**20  # GitHub refuses pushes over 2 GB
@@ -51,9 +60,8 @@ def convert():
     meta = json.loads(node('meta'))
     index, new = read_csv(INDEX), []
     syms = {(r['market'], r['symbol']): r for r in read_csv(SYMBOLS)}
-    types = {'symbol': pa.string(), 'epoch': pa.int64(), 'open': pa.float64(), 'high': pa.float64(), 'low': pa.float64(), 'close': pa.float64(), 'volume': pa.float64()}
     for market in FOLDER:
-        ready = meta['ready']['mcx' if market == 'mcx' else 'nse']
+        ready, types = meta['ready'][READY[market]], dict(FIELDS[market])
         done = max((r['date'] for r in index if r['market'] == market), default='')
         first = (dt.date.fromisoformat(done) + dt.timedelta(days=1)).isoformat() if done else meta['start']
         for a, b in months(first, ready) if first <= ready else []:
@@ -62,22 +70,25 @@ def convert():
             t = pacsv.read_csv(io.BytesIO(raw), read_options=pacsv.ReadOptions(column_names=list(types)), convert_options=pacsv.ConvertOptions(column_types=types))
             local = pc.add(t['epoch'], IST)  # IST wall clock, kept without a time zone so every language reads the same digits
             t = t.append_column('day', pc.divide(local, 86400)).append_column('timestamp', pc.multiply(local, 1000).cast(pa.timestamp('ms')))
-            t = t.set_column(t.schema.get_field_index('volume'), 'volume', pc.round(t['volume']).cast(pa.int64()))
-            t = t.sort_by([('day', 'ascending'), ('symbol', 'ascending'), ('epoch', 'ascending')])
+            for c in ('volume', 'oi'):
+                if c in types: t = t.set_column(t.schema.get_field_index(c), c, pc.round(t[c]).cast(pa.int64()))
+            t = t.sort_by([('day', 'ascending')] + [(k, 'ascending') for k in KEY[market]] + [('epoch', 'ascending')])
             for d in pc.unique(t['day']).to_pylist():
                 day = (dt.date(1970, 1, 1) + dt.timedelta(days=d)).isoformat()
-                part = t.filter(pc.equal(t['day'], d)).select(COLUMNS)
-                per = part.group_by('symbol').aggregate([('epoch', 'count'), ('epoch', 'count_distinct')])
+                part = t.filter(pc.equal(t['day'], d)).select(COLUMNS[market])
+                per = part.group_by(KEY[market]).aggregate([('epoch', 'count'), ('epoch', 'count_distinct')])
                 assert per['epoch_count'].equals(per['epoch_count_distinct']), f'{market} {day}: a minute is there twice'
                 path = day_path(market, day)
-                assert not os.path.exists(path), f'{path} is already there: day files are never rewritten'
+                # a file not in index.csv is from a run stopped mid-month (never pushed): written again
+                assert (market, day) not in {(r['market'], r['date']) for r in index}, f'{market} {day}: listed already, day files are never rewritten'
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 pq.write_table(part, path + '.tmp', compression='zstd', compression_level=12)
                 os.replace(path + '.tmp', path)
                 size = os.path.getsize(path)
                 assert size < MAX_FILE, f'{path} is {size} bytes: over GitHub\'s file limit'
-                index.append({'market': market, 'date': day, 'symbols': per.num_rows, 'rows': part.num_rows, 'bytes': size}); new.append((market, day))
-                for s, n in zip(per['symbol'].to_pylist(), per['epoch_count'].to_pylist()):
+                bysym = part.group_by('symbol').aggregate([('epoch', 'count')])
+                index.append({'market': market, 'date': day, 'symbols': bysym.num_rows, 'rows': part.num_rows, 'bytes': size}); new.append((market, day))
+                for s, n in zip(bysym['symbol'].to_pylist(), bysym['epoch_count'].to_pylist()):
                     r = syms.setdefault((market, s), {'market': market, 'symbol': s, 'first_date': day, 'last_date': day, 'days': 0, 'rows': 0})
                     r.update(last_date=day, days=int(r['days']) + 1, rows=int(r['rows']) + n)
             print(f'{market} {a}..{b}: {t.num_rows} rows', flush=True)
@@ -101,7 +112,8 @@ def secrets_scan():
         if not os.path.exists(p): continue
         if not ALLOWED.match(f): bad.append(f'{f}: not a kind of file this repo publishes')
         elif f.endswith('.parquet'):
-            if pq.read_schema(p).names != COLUMNS: bad.append(f'{f}: columns are not {COLUMNS}')
+            want = next((COLUMNS[m] for m, d in FOLDER.items() if f.startswith(d + '/')), None)
+            if pq.read_schema(p).names != want: bad.append(f'{f}: columns are not {want}')
         elif os.path.getsize(p) > MAX_FILE: bad.append(f'{f}: too big')
         else:
             m = SECRET_TEXT.search(open(p, encoding='utf8', errors='replace').read())
@@ -121,7 +133,7 @@ def verify(days=None):
         for a, b in months(ds[0], ds[-1]):
             src = {}
             for line in node('counts', market, a, b).decode().split():
-                s, d, n = line.split(','); src.setdefault(d, {})[s] = int(n)
+                s, d, n = line.rsplit(',', 2); src.setdefault(d, {})[s] = int(n)
             for d in sorted(set(src) | {x for x in ds if a <= x <= b}):
                 if (market, d) not in want:
                     # a full check: every day the source has must have its file
@@ -129,8 +141,8 @@ def verify(days=None):
                     continue
                 path = day_path(market, d)
                 if not os.path.exists(path) or (market, d) not in listed: bad.append(f'{market} {d}: file or index.csv line missing'); continue
-                got = pq.read_table(path, columns=['symbol'])['symbol'].value_counts().to_pylist()
-                got = {x['values']: x['counts'] for x in got}
+                g = pq.read_table(path, columns=KEY[market]).group_by(KEY[market]).aggregate([([], 'count_all')]).to_pylist()
+                got = {'|'.join(str(r[k]) for k in KEY[market]): r['count_all'] for r in g}
                 if got != src.get(d, {}):
                     diff = [s for s in set(got) | set(src.get(d, {})) if got.get(s) != src.get(d, {}).get(s)]
                     bad.append(f'{market} {d}: {len(diff)} symbols differ from the source, e.g. {sorted(diff)[:3]}')

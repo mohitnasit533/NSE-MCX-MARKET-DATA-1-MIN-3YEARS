@@ -9,13 +9,13 @@ import { compressors } from 'hyparquet-compressors';
 
 const ROOT = path.join(import.meta.dirname, '..', '..');
 
-// Candles of one trading day: [{ symbol, timestamp ('YYYY-MM-DD HH:MM:SS' IST), epoch, open, high, low, close, volume }]
+// Candles of one trading day, one object per row with the file's columns (timestamp as 'YYYY-MM-DD HH:MM:SS' IST)
 export async function loadDay(market, day, symbol, root = ROOT) {
   const file = await asyncBufferFromFile(path.join(root, market, day.slice(0, 4), `${day}.parquet`));
   const rows = await parquetReadObjects({ file, compressors });
-  return rows.filter((r) => !symbol || r.symbol === symbol).map((r) => ({ ...r,
-    timestamp: r.timestamp.toISOString().slice(0, 19).replace('T', ' '), // stored as the IST wall clock
-    epoch: Number(r.epoch), volume: Number(r.volume) }));
+  return rows.filter((r) => !symbol || r.symbol === symbol).map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k,
+    k === 'timestamp' ? v.toISOString().slice(0, 19).replace('T', ' ') // stored as the IST wall clock
+      : typeof v === 'bigint' ? Number(v) : v])));
 }
 
 if (import.meta.filename === path.resolve(process.argv[1])) {
