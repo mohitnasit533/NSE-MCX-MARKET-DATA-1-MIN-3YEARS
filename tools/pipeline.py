@@ -238,12 +238,12 @@ def stk_convert(day, index, syms):
     per = t.group_by(KEY['stkopt']).aggregate([('epoch', 'count'), ('epoch', 'count_distinct')])
     assert per['epoch_count'].equals(per['epoch_count_distinct']), f'stkopt {day}: a minute is there twice'
     old = day_files('stkopt', day)
-    if old:  # the fetcher added files: the day's earlier counts leave symbols.csv
+    if any((r['market'], r['date']) == ('stkopt', day) for r in index):  # the fetcher added files: the day's earlier counts leave symbols.csv
         g = pa.concat_tables([pq.read_table(f, columns=['symbol']) for f in old]).group_by('symbol').aggregate([([], 'count_all')])
         for s, n in zip(g['symbol'].to_pylist(), g['count_all'].to_pylist()):
             r = syms[('stkopt', s)]; r.update(days=int(r['days']) - 1, rows=int(r['rows']) - n)
-        for f in old: os.remove(f)
         index[:] = [r for r in index if (r['market'], r['date']) != ('stkopt', day)]
+    for f in old: os.remove(f)  # also a file of a run stopped before its push
     if not t.num_rows: return 0
     path = day_path('stkopt', day); os.makedirs(os.path.dirname(path), exist_ok=True)
     pq.write_table(t, path + '.tmp', compression='zstd', compression_level=12)
@@ -283,10 +283,11 @@ def stk_upload(budget=STK_RUN):
     sent = size = 0; batch = []
 
     def commit():
-        bad = verify([('stkopt', d) for d in batch])
-        if bad: print('NOT PUSHED:\n' + '\n'.join(bad)); sys.exit(1)
         write_csv(INDEX, sorted(index, key=lambda r: (r['market'], r['date'])), ['market', 'date', 'symbols', 'rows', 'bytes'])
         write_csv(SYMBOLS, sorted((r for r in syms.values() if int(r['days']) > 0), key=lambda r: (r['market'], r['symbol'])), ['market', 'symbol', 'first_date', 'last_date', 'days', 'rows'])
+        # a failed check stops before files.csv is saved: those days stay 'complete' and are converted again next run
+        bad = verify([('stkopt', d) for d in batch])
+        if bad: git('checkout', '--', 'index.csv', 'symbols.csv'); print('NOT PUSHED:\n' + '\n'.join(bad)); sys.exit(1)
         for r in state.values(): r['status'] = stk_status(r)
         write_csv(STATE, sorted(state.values(), key=lambda r: r['date']), ['date', 'status', 'open_asks', 'files', 'json_bytes', 'sig', 'uploaded_sig'])
         git('add', '-A', '--', FOLDER['stkopt'], 'index.csv', 'symbols.csv')
