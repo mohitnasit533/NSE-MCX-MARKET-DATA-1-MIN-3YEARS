@@ -184,7 +184,8 @@ def publish():
 def publish_markets():
     new = convert()
     # also days converted by an earlier run that was stopped before its push
-    pending = [f for f in git('ls-files', '-o', '--exclude-standard').split('\n') if f.endswith('.parquet')]
+    # (stock option files left by a stopped stk_upload are not here: stk_convert writes them again)
+    pending = [f for f in git('ls-files', '-o', '--exclude-standard').split('\n') if f.endswith('.parquet') and not f.startswith(FOLDER['stkopt'] + '/')]
     rev = {v: k for k, v in FOLDER.items()}
     check = set(new) | {(rev[f.split('/')[0]], os.path.basename(f)[:10]) for f in pending if f.split('/')[0] in rev}
     bad = verify(sorted(check))
