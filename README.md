@@ -8,11 +8,12 @@
 | NSE indices | `nse-index/` | 5 | NIFTY, BANKNIFTY, FINNIFTY, MIDCPNIFTY, SENSEX (SENSEX is BSE) |
 | MCX futures | `mcx/` | 14 | ALUMINI, COPPER, CRUDEOIL, CRUDEOILM, GOLD, GOLDGUINEA, GOLDM, GOLDPETAL, LEADMINI, NATGASMINI, SILVER, SILVERM, SILVERMIC, ZINCMINI (front-month contract, rolled 5 trading days before expiry) |
 | NSE index options | `nse-index-options/` | 3 | NIFTY and SENSEX nearest weekly expiry, BANKNIFTY nearest monthly expiry; CALL and PUT, ATM-4 to ATM+4 (rolling ATM) |
+| NSE stock options | `nse-stock-options/` | about 280 | every F&O stock, nearest monthly expiry (and the next monthly on roll days); CALL and PUT, mostly ATM-2 to ATM+2 (rolling ATM). Added a little every day, a day only once it is complete (see below) |
 | Futures (all contracts) | `futures/` | 771 contracts | every NSE stock and index future, BSE index futures, and every MCX future, each contract separately, with open interest |
 
 **Date range:** 1 Dec 2023 onwards, the rolling last 36 months. A new trading day is added every day after the market closes. Old days are never removed from this repo.
 
-**Size:** about 1.3 GB (zstd-compressed). Every file is under 3 MB.
+**Size:** about 1.3 GB (zstd-compressed), plus about 2.6 GB of stock options when they are all in. Every file is under 50 MB (stock option days are about 3-10 MB; a larger day would be split into `<day>_part1.parquet`, `<day>_part2.parquet`, ...).
 
 **Futures** start later: Dhan only gives the history of contracts still trading, so full coverage starts 30 Sep 2026 (a few long-dated contracts go back to 29 Apr 2026). Every day from now on is added.
 
@@ -22,11 +23,13 @@
 nse-stocks/2026/2026-12-10.parquet     all stocks, one trading day
 nse-index/2026/2026-12-10.parquet      all indices, one trading day
 mcx/2026/2026-12-10.parquet            all MCX futures, one trading day
+nse-stock-options/2026/2026-12-04.parquet  all stock options, one trading day
+nse-stock-options/files.csv            one line per stock option day: date, status, open_asks, files, json_bytes, sig, uploaded_sig
 index.csv                              one line per day file: market, date, symbols, rows, bytes
 symbols.csv                            one line per symbol: market, symbol, first_date, last_date, days, rows
 ```
 
-A day file is written once and never changed.
+A day file is written once and never changed. Stock options are the exception: a day is uploaded only when it is complete (no strike of it still being fetched); if more of that day is fetched later, the day file is written again. `status` in `nse-stock-options/files.csv` says `uploaded`, `complete` (ready, next upload) or `waiting` (still being fetched).
 
 ## Columns
 
@@ -52,6 +55,16 @@ Rows are sorted by symbol, then time.
 | `iv` | double | implied volatility, % |
 
 Rows are sorted by symbol, side, atm_offset, then time. To follow one fixed strike through the day, filter on `strike`, not `atm_offset`.
+
+### Stock options: extra columns
+
+| Column | Type | Meaning |
+|---|---|---|
+| `security_id` | int32 | Dhan's id of the stock |
+| `expiry` | string | the option's expiry date, `YYYY-MM-DD` |
+| `side`, `atm_offset`, `strike`, `spot`, `oi`, `iv` | | as index options (`spot` = the stock price that minute) |
+
+Rows are sorted by symbol, expiry, side, atm_offset, then time.
 
 ### Futures: extra columns
 
@@ -115,7 +128,8 @@ Before every push, each new day file is compared with the source store: the numb
 - Some MCX contracts trade thinly, so a minute with no trade has no candle.
 - A stock merged or delisted in the window has candles only while it traded.
 - **SENSEX options on 23, 24 and 25 Sep 2025 are left out:** the source had two rows for many minutes (two strikes mixed). NIFTY and BANKNIFTY are there on those days.
-- **Not included yet:** stock options and MCX options. Stock option minutes are still being collected; they will be added when complete.
+- **Stock options are being added a day at a time** (about 300 MB a run), only days with nothing left to fetch; see `nse-stock-options/files.csv`. A strike the broker had no minutes for is not there.
+- **Not included yet:** MCX options.
 
 ## Licence
 
